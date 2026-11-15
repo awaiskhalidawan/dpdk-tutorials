@@ -183,6 +183,46 @@ sudo tcpreplay --intf1=enp4s0f0np0 --mbps=100 /path/to/your.pcap
 
 Promiscuous mode is enabled so frames with arbitrary MACs from the PCAP are accepted. Classification often needs several packets per flow before an application name is known (UNKNOWN → DNS/HTTP/TLS/… as nDPI completes detection).
 
+## 18-mbuf-private-area
+This tutorial explains the **private area** of `rte_mbuf`. Every mbuf allocated from a packet mempool has the following memory layout:
+
+```
++------------------+----------------------+------------+------------------+
+|  struct rte_mbuf |  private area        |  headroom  |  packet data ... |
+|  (128 bytes)     |  (priv_size bytes)   |            |                  |
++------------------+----------------------+------------+------------------+
+^                  ^                      ^            ^
+mbuf               rte_mbuf_to_priv(mbuf) buf_addr     rte_pktmbuf_mtod(mbuf, ...)
+```
+
+The size of the private area is set once, by the `priv_size` argument of `rte_pktmbuf_pool_create()` (all other tutorials pass `0`). It must be a multiple of `RTE_MBUF_PRIV_ALIGN`. DPDK and the NIC drivers never touch this area, so the application can use it to store its own per-packet metadata that travels with the packet between pipeline stages, without a separate lookup table or allocation.
+
+The application:
+1. Creates a mempool with `priv_size = RTE_ALIGN(sizeof(PacketMetadata), RTE_MBUF_PRIV_ALIGN)`.
+2. At startup, prints the memory layout of an mbuf (`rte_mbuf_to_priv()`, `mbuf->priv_size`, `mbuf->buf_addr`, `rte_pktmbuf_priv_size()`) and shows that the private area is **not cleared** by `rte_pktmbuf_alloc()`. The application must initialize it.
+3. **RX lcore:** receives packets, parses Ethernet/IPv4/TCP/UDP headers once and writes the result (5-tuple, L3/L4 offsets, RX timestamp in TSC cycles, sequence number, RX port/queue) in the private area. The mbufs are passed to the worker through a ring buffer.
+4. **Worker lcore:** reads the metadata directly from the private area (no header parsing again), calculates the RX → worker latency from the stored timestamp, detects lost packets from gaps in the stored sequence numbers, and prints the metadata of the first few packets.
+5. **Main lcore:** prints statistics once per second.
+
+**Notes:**
+- The private area belongs to the mempool. Packets coming from a mempool with a smaller private area must be checked (`mbuf->priv_size`) before writing the metadata. The tutorial drops such packets.
+- When an mbuf is cloned with `rte_pktmbuf_clone()`, the clone comes from its own mempool and has its own private area. The metadata is not copied.
+- An alternative to the private area is mbuf dynamic fields (`rte_mbuf_dynfield_register()`). Dynamic fields live inside `struct rte_mbuf` itself, are shared by all mempools, and have limited space. The private area is per mempool and can be as large as the application needs.
+
+To run:
+`sudo ./mbuf-private-area -l 0-2 -n 4 -- --port <PCI_ADDRESS> [--print-packets <N>]`
+
+Example:
+`sudo ./mbuf-private-area -l 0-2 -n 4 -- --port 0000:04:00.1 --print-packets 10`
+
+Requires **3 logical cores**: lcore 0 (main/statistics), lcore 1 (RX) and lcore 2 (worker). `--print-packets` sets how many packets the worker prints with their metadata (default `5`).
+
+**Test setup example:** Run `packet-generator` on the first port and `mbuf-private-area` on the second port (connected via loopback cable):
+
+`sudo ./packet-generator -l 4-5 -n 4 --file-prefix=packet-gen -b 0000:04:00.1 -- --output-port 0000:04:00.0 --packets-per-second 100000`
+
+`sudo ./mbuf-private-area -l 0-2 -n 4 --file-prefix=mbuf-priv -b 0000:04:00.0 -- --port 0000:04:00.1`
+
 ## How to build the project
 `dpdk-tutorials` project requires DPDK library `v25.11.4`.
 
