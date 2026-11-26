@@ -548,7 +548,7 @@ int main(int argc, char **argv)
         portConf.rx_adv_conf.rss_conf.rss_hf = RTE_ETH_RSS_NONFRAG_IPV4_UDP;  // RSS hash function is only applied to non-fragmented IPv4 packets. 
                                                                               // The IPv4 non-fragmented packets will be distributed among the receive 
                                                                               // queues according to the calculated RSS hash. All the packets other then
-                                                                              // UDP IPv4 fragmented packets will be always be queued to queue 0. 
+                                                                              // UDP IPv4 non-fragmented packets will be always be queued to queue 0. 
     }
 
     // We will fetch the device info to check how many receive queues are supported by our ethernet device.
